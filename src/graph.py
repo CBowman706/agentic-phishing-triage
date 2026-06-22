@@ -4,6 +4,8 @@ from typing import TypedDict
 
 from langgraph.graph import END, StateGraph
 
+from src.agents.headers import header_agent, parse_email
+
 
 class TriageState(TypedDict, total=False):
     """Shared state threaded through every node in the triage graph."""
@@ -15,16 +17,6 @@ class TriageState(TypedDict, total=False):
     risk_score: float
     verdict: str
     explanation: str
-
-
-def parse_email(state: TriageState) -> TriageState:
-    print("parse_email")
-    return state
-
-
-def header_agent(state: TriageState) -> TriageState:
-    print("header_agent")
-    return state
 
 
 def content_agent(state: TriageState) -> TriageState:
