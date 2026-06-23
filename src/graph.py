@@ -4,6 +4,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, StateGraph
 
+from src.agents.content import content_agent
 from src.agents.headers import header_agent, parse_email
 
 
@@ -17,11 +18,6 @@ class TriageState(TypedDict, total=False):
     risk_score: float
     verdict: str
     explanation: str
-
-
-def content_agent(state: TriageState) -> TriageState:
-    print("content_agent")
-    return state
 
 
 def verdict_agent(state: TriageState) -> TriageState:
