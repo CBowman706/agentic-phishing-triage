@@ -6,6 +6,7 @@ from langgraph.graph import END, StateGraph
 
 from src.agents.content import content_agent
 from src.agents.headers import header_agent, parse_email
+from src.agents.verdict import verdict_agent
 
 
 class TriageState(TypedDict, total=False):
@@ -18,11 +19,6 @@ class TriageState(TypedDict, total=False):
     risk_score: float
     verdict: str
     explanation: str
-
-
-def verdict_agent(state: TriageState) -> TriageState:
-    print("verdict_agent")
-    return state
 
 
 def build_graph():
