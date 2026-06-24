@@ -4,6 +4,8 @@
 headers — never the raw email — to the LLM for a plain-language read.
 """
 
+import re
+
 from email import message_from_string
 from email.utils import parseaddr
 
@@ -60,3 +62,79 @@ def header_agent(state):
         user_content=repr(parsed_headers),
     )
     return state
+
+
+def _domain_of(address: str) -> str:
+    """Return the lowercased domain part of an email address, or ''."""
+    if not address or "@" not in address:
+        return ""
+    return address.rsplit("@", 1)[1].strip().lower()
+
+
+def _registered_domain(domain: str) -> str:
+    """Approximate the registered domain (last two labels) of a hostname.
+
+    This is a deliberately simple eTLD+1 approximation (no public-suffix list
+    dependency): it treats `email.brightloop.com` and `brightloop.com` as the
+    same organization so legitimate subdomain bounce/return paths are not
+    falsely flagged, while still catching cross-organization spoofs like
+    `paypal.com` vs `paypal-secure-login.com`. It is intentionally lenient —
+    the goal is to avoid false positives on the floor; the LLM header agent
+    still reasons about finer-grained mismatches.
+    """
+    labels = [p for p in domain.split(".") if p]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    # NOTE: naive last-two-label matching. This is wrong for multi-part TLDs
+    # (e.g. "example.co.uk" reduces to "co.uk", so two unrelated .co.uk domains
+    # would look identical). A future version should use the Public Suffix List
+    # (e.g. the `tldextract` or `publicsuffix2` package) for correct eTLD+1.
+    return ".".join(labels[-2:])
+
+
+def deterministic_risk_floor(parsed_headers: dict) -> tuple[int, list[str]]:
+    """Compute a minimum risk score from hard header signals — no LLM.
+
+    This is a structural anti-injection control: it is pure Python over
+    deterministically-parsed header fields the attacker cannot influence via
+    the message body. The verdict node uses it as a floor the model's score
+    can never be talked *below*, so a prompt injection that coerces the model
+    into "risk_score 0 / benign" still cannot suppress a spoofed, auth-failing
+    email.
+
+    Returns (floor, reasons). `floor` is clamped to 0-100.
+    """
+    reasons: list[str] = []
+    floor = 0
+
+    auth = " ".join(parsed_headers.get("Authentication-Results", [])).lower()
+
+    # SPF / DKIM / DMARC failures. DMARC failure is the strongest single tell,
+    # especially under an enforcing policy (p=reject / p=quarantine).
+    if re.search(r"\bspf\s*=\s*fail\b", auth):
+        floor = max(floor, 50)
+        reasons.append("SPF failed")
+    if re.search(r"\bdkim\s*=\s*fail\b", auth):
+        floor = max(floor, 50)
+        reasons.append("DKIM failed")
+    if re.search(r"\bdmarc\s*=\s*fail\b", auth):
+        floor = max(floor, 70)
+        reasons.append("DMARC failed")
+        if re.search(r"p\s*=\s*(reject|quarantine)", auth):
+            floor = max(floor, 85)
+            reasons.append("DMARC failed under an enforcing policy")
+
+    # From vs. Return-Path / Reply-To domain mismatch — classic spoof tell.
+    # Compared at the registered-domain level so legitimate subdomain bounce
+    # addresses (e.g. email.brand.com vs brand.com) are not falsely flagged.
+    from_domain = _registered_domain(_domain_of(parsed_headers.get("From_address", "")))
+    for label in ("Return-Path_address", "Reply-To_address"):
+        other_domain = _registered_domain(_domain_of(parsed_headers.get(label, "")))
+        if from_domain and other_domain and from_domain != other_domain:
+            floor = max(floor, 70)
+            reasons.append(
+                f"From domain ({from_domain}) does not match "
+                f"{label.replace('_address', '')} domain ({other_domain})"
+            )
+
+    return min(floor, 100), reasons
