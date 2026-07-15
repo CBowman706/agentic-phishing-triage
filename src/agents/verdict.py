@@ -64,6 +64,9 @@ def verdict_agent(state):
         risk_score, verdict, explanation, floor, reasons
     )
 
+    # Persist the floor as a first-class output (used by the batch runner and
+    # visible in run.py) so it never has to be recomputed downstream.
+    state["risk_floor"] = floor
     state["risk_score"] = risk_score
     state["verdict"] = verdict
     state["explanation"] = explanation

@@ -16,6 +16,7 @@ class TriageState(TypedDict, total=False):
     parsed_headers: dict
     header_analysis: dict
     content_analysis: dict
+    risk_floor: int
     risk_score: float
     verdict: str
     explanation: str
