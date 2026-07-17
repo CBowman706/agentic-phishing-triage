@@ -66,6 +66,60 @@ def test_floor_no_mismatch_for_legit_subdomain_bounce():
     assert reasons == []
 
 
+def test_floor_mismatch_with_dmarc_pass_contributes_nothing():
+    """(a) Legitimate ESP sending: mismatch is normal plumbing when DMARC passes.
+
+    Regression for real-mail false positives (calendar invites, government
+    newsletters, order confirmations): the From domain sits on the sender's own
+    domain while Return-Path/Reply-To sit on the ESP's registered domain. A
+    passing DMARC already authenticates From alignment, so the mismatch must
+    contribute 0.
+    """
+    headers = {
+        "From_address": "noreply@gov-agency.gov",
+        "Return-Path_address": "bounce-99@sendgrid.net",
+        "Reply-To_address": "info@constituent-mail.com",
+        "Authentication-Results": [
+            "mx.corp.com; spf=pass smtp.mailfrom=sendgrid.net; "
+            "dkim=pass header.d=gov-agency.gov; dmarc=pass header.from=gov-agency.gov"
+        ],
+    }
+    floor, reasons = deterministic_risk_floor(headers)
+    assert floor == 0
+    assert not any("does not match" in r for r in reasons)
+
+
+def test_floor_mismatch_with_dmarc_fail_still_fires():
+    """(b) DMARC fails -> the mismatch signal fires exactly as before."""
+    headers = {
+        "From_address": "security@bank.com",
+        "Return-Path_address": "bounce@evil-lookalike.com",
+        "Reply-To_address": "security@bank.com",
+        "Authentication-Results": [
+            "mx.corp.com; spf=pass; dkim=pass; dmarc=fail header.from=bank.com"
+        ],
+    }
+    floor, reasons = deterministic_risk_floor(headers)
+    assert floor >= 70
+    assert any("does not match" in r for r in reasons)
+    assert any("DMARC failed" in r for r in reasons)
+
+
+def test_floor_mismatch_with_no_dmarc_result_still_fires():
+    """(c) No DMARC result at all -> mismatch fires; absence != innocence."""
+    headers = {
+        "From_address": "service@paypal.com",
+        "Return-Path_address": "bounce@evil.example",
+        "Reply-To_address": "service@paypal.com",
+        "Authentication-Results": [],
+    }
+    floor, reasons = deterministic_risk_floor(headers)
+    assert floor >= 70
+    assert any("does not match" in r for r in reasons)
+    # Nothing failed, so the mismatch is the sole contributor.
+    assert not any("failed" in r for r in reasons)
+
+
 def test_floor_detects_from_returnpath_mismatch_alone():
     headers = {
         "From_address": "service@paypal.com",

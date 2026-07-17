@@ -69,7 +69,7 @@ trusting the model to *notice* the attack, the pipeline layers three
 
 | Defense | Where | What it does |
 | --- | --- | --- |
-| Deterministic risk floor | `deterministic_risk_floor` in [`headers.py`](src/agents/headers.py) | Pure Python (no LLM) computes a minimum risk score from hard, body-independent header signals: failed SPF/DKIM/DMARC (higher under an enforcing `p=reject`/`quarantine` policy) and From vs. Return-Path/Reply-To registered-domain mismatch. |
+| Deterministic risk floor | `deterministic_risk_floor` in [`headers.py`](src/agents/headers.py) | Pure Python (no LLM) computes a minimum risk score from hard, body-independent header signals: failed SPF/DKIM/DMARC (higher under an enforcing `p=reject`/`quarantine` policy) and — only when DMARC has *not* passed — a From vs. Return-Path/Reply-To registered-domain mismatch (see below). |
 | Floor enforcement + `[CONFLICT]` flag | [`verdict.py`](src/agents/verdict.py) | Final score is `max(model_score, floor)` — the model can never lower it. When a high floor contradicts a `benign` call, the label is overridden to at least `suspicious` and the explanation is tagged `[CONFLICT]` so an analyst sees that deterministic signals disagreed with the model. |
 | Nonce body framing | `_frame_body` in [`content.py`](src/agents/content.py) | The body is wrapped in a delimiter carrying a fresh random nonce each run. The email can't know the nonce, so it can't forge the closing marker to "break out" of the data region. |
 
@@ -81,6 +81,28 @@ including a test that stubs the LLM to return the attacker's exact
 no model in the loop. [`samples/injection_attack.eml`](samples/injection_attack.eml)
 carries a live end-to-end regression in
 [`tests/test_injection.py`](tests/test_injection.py).
+
+#### Why the domain mismatch is gated on DMARC
+
+A From vs. Return-Path/Reply-To mismatch is only evidence of spoofing when the
+sender's identity hasn't already been authenticated. **When DMARC passes, the
+From domain has been cryptographically verified as aligned with a passing SPF
+or DKIM identifier — the mismatch is already accounted for**, and what remains
+is ordinary ESP plumbing: legitimate senders routing through SendGrid,
+Mailchimp, calendar systems, or order-confirmation platforms normally keep
+`From` on their own domain while the bounce/reply addresses live on the
+provider's. Treating that as a spoof signal is simply wrong, and it
+false-positived on real legitimate mail (calendar invites, government
+newsletters, order confirmations, all floored at 70). So when DMARC passes,
+this signal contributes **0**.
+
+The gate is deliberately narrow: it keys off an explicit `dmarc=pass` and
+nothing else. **If DMARC fails, or there is no DMARC result at all, the
+mismatch still fires — the absence of authentication is not innocence.** An
+unauthenticated message that also misaligns its domains is exactly the case the
+floor exists to catch, and a spoofer must not be able to buy safety by simply
+omitting a header. The SPF/DKIM/DMARC failure contributions are unaffected
+either way, so the spoof and injection fixtures still floor at 85.
 
 > ⚠️ **Honest residual gap.** The deterministic floor only fires on *header*
 > signals. A business-email-compromise message sent from a genuine, correctly
