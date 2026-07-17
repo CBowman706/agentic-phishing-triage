@@ -18,6 +18,11 @@ load_dotenv()
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_MODEL = "anthropic/claude-sonnet-4.6"
 
+# All pipeline LLM calls use greedy (temperature 0) sampling for reproducible
+# scoring. NOTE: hosted LLM APIs are not guaranteed bit-for-bit deterministic
+# even at temperature 0, so small run-to-run variation can remain.
+DEFAULT_TEMPERATURE = 0.0
+
 
 def _post_chat(system_prompt, user_content, model, temperature, timeout):
     """POST a chat completion to OpenRouter and return the parsed JSON dict."""
@@ -65,7 +70,7 @@ def complete_with_usage(
     user_content,
     model=DEFAULT_MODEL,
     *,
-    temperature=0.0,
+    temperature=DEFAULT_TEMPERATURE,
     timeout=60,
 ):
     """Send a completion and return (text, usage).
@@ -102,7 +107,7 @@ def complete(
     user_content,
     model=DEFAULT_MODEL,
     *,
-    temperature=0.0,
+    temperature=DEFAULT_TEMPERATURE,
     timeout=60,
 ):
     """Backward-compatible wrapper: return only the completion text.

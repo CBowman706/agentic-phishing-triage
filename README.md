@@ -186,6 +186,15 @@ Example verdicts from a recent run:
 | `legit_newsletter.eml` | 8 | benign |
 | `legit_work.eml` | 4 | benign |
 
+### Reproducibility
+
+All three agent LLM calls run at **temperature 0** (greedy sampling; see
+`DEFAULT_TEMPERATURE` in [`src/llm.py`](src/llm.py)) so scoring is as
+reproducible as possible across runs — important when comparing verdicts or
+evaluating changes. Note that hosted LLM APIs are not guaranteed bit-for-bit
+deterministic even at temperature 0, so small run-to-run score variation can
+still occur; treat scores near a category boundary as approximate.
+
 ## Tests
 
 ```bash
