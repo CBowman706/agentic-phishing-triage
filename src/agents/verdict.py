@@ -12,7 +12,7 @@ import logging
 import re
 
 from src.agents.headers import deterministic_risk_floor
-from src.llm import complete
+from src.llm import complete_with_usage, record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +51,11 @@ def verdict_agent(state):
         f"{state.get('content_analysis', '(none)')}"
     )
 
-    raw = complete(
+    raw, usage = complete_with_usage(
         system_prompt=VERDICT_SYSTEM_PROMPT,
         user_content=user_content,
     )
+    record_usage(state, "verdict_agent", usage)
 
     risk_score, verdict, explanation = _parse_verdict(raw)
 

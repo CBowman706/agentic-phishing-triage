@@ -20,6 +20,9 @@ class TriageState(TypedDict, total=False):
     risk_score: float
     verdict: str
     explanation: str
+    telemetry: dict
+    total_tokens: int
+    total_cost_usd: float
 
 
 def build_graph():

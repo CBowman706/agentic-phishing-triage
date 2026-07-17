@@ -17,7 +17,7 @@ import secrets
 
 from email import message_from_string
 
-from src.llm import complete
+from src.llm import complete_with_usage, record_usage
 
 CONTENT_SYSTEM_PROMPT = """You are an email security analyst examining the \
 BODY of a single message for social-engineering tactics used in phishing.
@@ -90,8 +90,10 @@ def _frame_body(body: str) -> str:
 def content_agent(state):
     """Ask the LLM to flag social-engineering tactics in the email body."""
     body = _extract_body(state["raw_email"])
-    state["content_analysis"] = complete(
+    text, usage = complete_with_usage(
         system_prompt=CONTENT_SYSTEM_PROMPT,
         user_content=_frame_body(body),
     )
+    record_usage(state, "content_agent", usage)
+    state["content_analysis"] = text
     return state

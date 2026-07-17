@@ -9,7 +9,7 @@ import re
 from email import message_from_string
 from email.utils import parseaddr
 
-from src.llm import complete
+from src.llm import complete_with_usage, record_usage
 
 HEADER_SYSTEM_PROMPT = """You are an email security analyst reviewing the \
 headers of a single message for signs of phishing or spoofing.
@@ -57,10 +57,12 @@ def parse_email(state):
 def header_agent(state):
     """Ask the LLM to assess the parsed headers; store the plain-language read."""
     parsed_headers = state["parsed_headers"]
-    state["header_analysis"] = complete(
+    text, usage = complete_with_usage(
         system_prompt=HEADER_SYSTEM_PROMPT,
         user_content=repr(parsed_headers),
     )
+    record_usage(state, "header_agent", usage)
+    state["header_analysis"] = text
     return state
 
 

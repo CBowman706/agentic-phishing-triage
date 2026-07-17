@@ -1,8 +1,9 @@
 """Tests for the batch triage runner.
 
-The offline tests monkeypatch `complete` in all three agent modules so the
-real graph (and the real deterministic-floor logic) runs with no network. A
-single RUN_LIVE_AI-gated test exercises the real samples/ folder end to end.
+The offline tests monkeypatch `complete_with_usage` in all three agent modules
+so the real graph (and the real deterministic-floor logic) runs with no
+network. A single RUN_LIVE_AI-gated test exercises the real samples/ folder
+end to end.
 """
 
 import csv
@@ -71,19 +72,19 @@ def patched_llm(monkeypatch):
     """Stub the LLM everywhere the graph calls it; no network."""
 
     def fake_header(*args, **kwargs):
-        return "header analysis (stubbed)"
+        return "header analysis (stubbed)", {}
 
     def fake_content(system_prompt=None, user_content="", *args, **kwargs):
         if "RAISE_NOW" in user_content:
             raise RuntimeError("simulated LLM failure")
-        return "content analysis (stubbed)"
+        return "content analysis (stubbed)", {}
 
     def fake_verdict(*args, **kwargs):
-        return BENIGN_JSON
+        return BENIGN_JSON, {}
 
-    monkeypatch.setattr(headers_mod, "complete", fake_header)
-    monkeypatch.setattr(content_mod, "complete", fake_content)
-    monkeypatch.setattr(verdict_mod, "complete", fake_verdict)
+    monkeypatch.setattr(headers_mod, "complete_with_usage", fake_header)
+    monkeypatch.setattr(content_mod, "complete_with_usage", fake_content)
+    monkeypatch.setattr(verdict_mod, "complete_with_usage", fake_verdict)
 
 
 def _write_folder(tmp_path, files):
@@ -167,7 +168,7 @@ def test_run_batch_writes_csv_and_continues_past_error(tmp_path, patched_llm):
         reader = csv.DictReader(f)
         assert reader.fieldnames == [
             "filename", "risk_score", "floor", "verdict",
-            "conflict", "latency_sec", "summary",
+            "conflict", "latency_sec", "cost_usd", "summary",
         ]
         csv_rows = list(reader)
     assert len(csv_rows) == 3

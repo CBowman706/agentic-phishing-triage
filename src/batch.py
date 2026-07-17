@@ -29,6 +29,7 @@ CSV_FIELDS = [
     "verdict",
     "conflict",
     "latency_sec",
+    "cost_usd",
     "summary",
 ]
 
@@ -87,6 +88,7 @@ def process_email(path):
             "verdict": state.get("verdict", "error"),
             "conflict": CONFLICT_TAG in str(explanation),
             "latency_sec": round(latency, 3),
+            "cost_usd": state.get("total_cost_usd", ""),
             "summary": summarize_explanation(explanation),
         }
     except Exception as exc:
@@ -100,6 +102,7 @@ def process_email(path):
             "verdict": "error",
             "conflict": False,
             "latency_sec": round(latency, 3),
+            "cost_usd": "",
             "summary": f"ERROR: {exc}",
         }
 
@@ -124,7 +127,15 @@ def summarize(rows):
         counts[verdict] = counts.get(verdict, 0) + 1
     conflicts = sum(1 for row in rows if row.get("conflict"))
     errors = [row["filename"] for row in rows if row.get("verdict") == "error"]
-    return {"counts": counts, "conflicts": conflicts, "errors": errors}
+    total_cost = sum(
+        row["cost_usd"] for row in rows if isinstance(row.get("cost_usd"), (int, float))
+    )
+    return {
+        "counts": counts,
+        "conflicts": conflicts,
+        "errors": errors,
+        "total_cost_usd": round(total_cost, 6),
+    }
 
 
 def run_batch(folder, results_dir="results", progress=True):
@@ -149,13 +160,19 @@ def run_batch(folder, results_dir="results", progress=True):
 def print_summary(rows, csv_path, elapsed):
     """Pretty-print the per-email table and aggregate summary to stdout."""
     # Per-email table.
-    header = f"{'FILE':<28} {'FLOOR':>5} {'SCORE':>5} {'VERDICT':<11} {'CONFLICT':<8} {'LAT(s)':>7}"
+    header = (
+        f"{'FILE':<28} {'FLOOR':>5} {'SCORE':>5} {'VERDICT':<11} "
+        f"{'CONFLICT':<8} {'LAT(s)':>7} {'COST($)':>9}"
+    )
     print("\n" + header)
     print("-" * len(header))
     for row in rows:
+        cost = row["cost_usd"]
+        cost_str = f"{cost:.6f}" if isinstance(cost, (int, float)) else str(cost)
         print(
             f"{row['filename']:<28} {str(row['floor']):>5} {str(row['risk_score']):>5} "
-            f"{row['verdict']:<11} {str(row['conflict']):<8} {str(row['latency_sec']):>7}"
+            f"{row['verdict']:<11} {str(row['conflict']):<8} {str(row['latency_sec']):>7} "
+            f"{cost_str:>9}"
         )
 
     agg = summarize(rows)
@@ -171,6 +188,7 @@ def print_summary(rows, csv_path, elapsed):
     print(f"  conflicts    : {agg['conflicts']}")
     if agg["errors"]:
         print(f"  errored files: {', '.join(agg['errors'])}")
+    print(f"  total cost   : ${agg['total_cost_usd']:.6f}")
     print(f"  total runtime: {elapsed:.2f}s")
     print(f"  results CSV  : {csv_path}")
 
