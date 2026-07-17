@@ -54,10 +54,20 @@ def test_parse_verdict_missing_fields_returns_sentinel():
 
 
 def test_parse_verdict_unknown_label_returns_sentinel():
-    raw = '{"risk_score": 10, "verdict": "spam", "explanation": "x"}'
+    # "junk" is not a category; "spam" IS valid, so it can't serve as the
+    # unknown-label example any more.
+    raw = '{"risk_score": 10, "verdict": "junk", "explanation": "x"}'
     risk_score, verdict, _ = _parse_verdict(raw)
     assert risk_score == -1
     assert verdict == "error"
+
+
+def test_parse_verdict_accepts_spam_label():
+    raw = '{"risk_score": 15, "verdict": "Spam", "explanation": "Bulk junk."}'
+    risk_score, verdict, explanation = _parse_verdict(raw)
+    assert risk_score == 15
+    assert verdict == "spam"  # normalized to lowercase
+    assert explanation == "Bulk junk."
 
 
 @pytest.mark.skipif(
@@ -69,6 +79,6 @@ def test_full_graph_returns_populated_verdict():
 
     assert isinstance(state["risk_score"], int)
     assert state["risk_score"] != -1
-    assert state["verdict"] in {"benign", "suspicious", "malicious"}
+    assert state["verdict"] in {"benign", "spam", "suspicious", "malicious"}
     assert isinstance(state["explanation"], str)
     assert state["explanation"].strip() != ""

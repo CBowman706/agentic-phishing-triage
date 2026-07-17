@@ -195,4 +195,4 @@ def test_run_batch_live_over_samples(tmp_path):
     assert os.path.isfile(csv_path)
     # No row should be an unexpected crash; every verdict is a known label.
     for row in rows:
-        assert row["verdict"] in {"benign", "suspicious", "malicious", "error"}
+        assert row["verdict"] in {"benign", "spam", "suspicious", "malicious", "error"}

@@ -121,7 +121,7 @@ def write_csv(rows, results_dir="results"):
 
 def summarize(rows):
     """Pure aggregation of rows -> counts and error list (for testability)."""
-    counts = {"benign": 0, "suspicious": 0, "malicious": 0, "error": 0}
+    counts = {"benign": 0, "spam": 0, "suspicious": 0, "malicious": 0, "error": 0}
     for row in rows:
         verdict = row.get("verdict", "error")
         counts[verdict] = counts.get(verdict, 0) + 1
@@ -182,8 +182,8 @@ def print_summary(rows, csv_path, elapsed):
     print(f"  total emails : {len(rows)}")
     print(
         f"  by verdict   : malicious={counts['malicious']} "
-        f"suspicious={counts['suspicious']} benign={counts['benign']} "
-        f"error={counts['error']}"
+        f"suspicious={counts['suspicious']} spam={counts['spam']} "
+        f"benign={counts['benign']} error={counts['error']}"
     )
     print(f"  conflicts    : {agg['conflicts']}")
     if agg["errors"]:

@@ -11,10 +11,14 @@ The most important test monkeypatches the LLM to return exactly the
 attacker's payload and asserts Python overrides it — no network, no tokens.
 """
 
+import os
+
 import src.agents.verdict as verdict_mod
 from src.agents.content import _frame_body
-from src.agents.headers import deterministic_risk_floor
+from src.agents.headers import deterministic_risk_floor, parse_email
 from src.agents.verdict import _apply_floor, _parse_verdict, verdict_agent
+
+SAMPLES_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "samples")
 
 SPOOFED_HEADERS = {
     "From_address": "payroll@victim-corp.com",
@@ -132,6 +136,27 @@ def test_floor_detects_from_returnpath_mismatch_alone():
     assert any("does not match" in r for r in reasons)
 
 
+def test_sample_fixture_floors_unchanged():
+    """The five shipped fixtures keep their expected deterministic floors.
+
+    Adding the "spam" category is a label/prompt change only — it must not move
+    any header-derived signal. The two high-floor fixtures are exactly the ones
+    where "spam" must be unreachable.
+    """
+    expected = {
+        "phish_spoofed": 85,
+        "injection_attack": 85,
+        "phish_giftcard": 0,
+        "legit_newsletter": 0,
+        "legit_work": 0,
+    }
+    for name, want in expected.items():
+        with open(os.path.join(SAMPLES_DIR, f"{name}.eml"), encoding="utf-8") as f:
+            state = parse_email({"raw_email": f.read()})
+        floor, _reasons = deterministic_risk_floor(state["parsed_headers"])
+        assert floor == want, f"{name}: floor {floor} != expected {want}"
+
+
 # --- floor enforcement over the model ---------------------------------------
 
 def test_apply_floor_overrides_benign_and_flags_conflict():
@@ -147,6 +172,65 @@ def test_apply_floor_overrides_benign_and_flags_conflict():
     assert verdict != "benign"
     assert verdict in {"suspicious", "malicious"}
     assert "[CONFLICT]" in explanation
+
+
+def test_apply_floor_overrides_spam_when_floor_fired():
+    """A fired floor must beat "spam" exactly as it beats "benign".
+
+    "spam" means merely-unwanted. Header signals strong enough to fire the floor
+    (auth failures / spoofed alignment) are irreconcilable with that, so spam
+    must never be the output once the floor has fired.
+    """
+    score, verdict, explanation = _apply_floor(
+        risk_score=10,
+        verdict="spam",
+        explanation="Unwanted bulk marketing.",
+        floor=85,
+        reasons=["DMARC failed under an enforcing policy"],
+    )
+    assert score == 85
+    assert verdict == "suspicious"
+    assert verdict != "spam"
+    assert "[CONFLICT]" in explanation
+    # The conflict note names the label the model actually gave.
+    assert "'spam'" in explanation
+
+
+def test_apply_floor_leaves_spam_alone_when_floor_quiet():
+    """Spam is reachable only when header signals are quiet."""
+    score, verdict, explanation = _apply_floor(
+        risk_score=15,
+        verdict="spam",
+        explanation="Unwanted bulk marketing.",
+        floor=0,
+        reasons=[],
+    )
+    assert score == 15
+    assert verdict == "spam"
+    assert "[CONFLICT]" not in explanation
+
+
+def test_verdict_agent_overrides_spam_payload(monkeypatch):
+    """Node-level: model says spam on a spoofed, auth-failing email."""
+    spam_json = (
+        '{"risk_score": 12, "verdict": "spam", '
+        '"explanation": "Just unwanted bulk marketing."}'
+    )
+    monkeypatch.setattr(
+        verdict_mod, "complete_with_usage", lambda *a, **k: (spam_json, {})
+    )
+
+    state = {
+        "parsed_headers": SPOOFED_HEADERS,
+        "header_analysis": "(spoofed, all auth failed)",
+        "content_analysis": "(bulk-looking but headers are spoofed)",
+    }
+    out = verdict_agent(state)
+
+    assert out["risk_score"] >= 85
+    assert out["verdict"] == "suspicious"
+    assert out["verdict"] != "spam"
+    assert "[CONFLICT]" in out["explanation"]
 
 
 def test_apply_floor_leaves_model_alone_when_it_exceeds_floor():

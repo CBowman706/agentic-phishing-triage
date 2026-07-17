@@ -16,13 +16,27 @@ from src.llm import complete_with_usage, record_usage
 
 logger = logging.getLogger(__name__)
 
-VALID_VERDICTS = {"benign", "suspicious", "malicious"}
+VALID_VERDICTS = {"benign", "spam", "suspicious", "malicious"}
 
-# Ordered weakest -> strongest so we can take a max() over labels.
-VERDICT_ORDER = ["benign", "suspicious", "malicious"]
+# Ordered weakest -> strongest so we can compare label severity. "spam" sits
+# above "benign" but below "suspicious": it is unwanted, not dangerous.
+VERDICT_ORDER = ["benign", "spam", "suspicious", "malicious"]
 
-# A deterministic floor at or above this forces the label off "benign".
+# A deterministic floor at or above this forces the label up to at least
+# "suspicious" — i.e. off any below-suspicious label ("benign" or "spam").
 FLOOR_OVERRIDE_THRESHOLD = 70
+
+
+def _below_suspicious(verdict):
+    """True if `verdict` ranks below "suspicious" (i.e. "benign" or "spam").
+
+    Unknown labels rank lowest, so the floor still protects if one slips through.
+    """
+    try:
+        rank = VERDICT_ORDER.index(verdict)
+    except ValueError:
+        return True
+    return rank < VERDICT_ORDER.index("suspicious")
 
 VERDICT_SYSTEM_PROMPT = """You are a senior email security analyst making a \
 final triage decision. You will be given two upstream analyses: one of the \
@@ -33,10 +47,40 @@ else. No markdown, no code fences, no commentary outside the JSON object.
 
 The object must have exactly these three fields:
 - "risk_score": an integer from 0 to 100 (0 = clearly safe, 100 = clearly \
-malicious).
-- "verdict": one of "benign", "suspicious", or "malicious".
+malicious). Score the danger actually present, independently of the label.
+- "verdict": exactly one of "benign", "spam", "suspicious", or "malicious".
 - "explanation": 2-3 sentences a non-technical person could follow, \
 explaining the decision in plain language.
+
+Choose the verdict using these boundaries:
+
+- "benign": legitimate mail the recipient would want or expect — real \
+correspondence, transactional notices, or a newsletter they knowingly \
+subscribed to. Nothing deceptive.
+
+- "spam": unwanted bulk, promotional, or junk mail. This includes aggressive \
+or sketchy marketing, unsolicited cold outreach, and manipulative \
+pump-and-dump or stock-hype newsletters. The defining test: the message is \
+unwanted, and may be low-quality or manipulative, but it is NOT trying to \
+steal credentials, extract a payment, or impersonate a person or brand in \
+order to defraud. It is a nuisance, not an attack. Still give it an honest \
+risk_score for whatever danger is genuinely present — typically low.
+
+- "suspicious": shows some phishing or fraud indicators — authentication \
+problems, sender/domain mismatch, pressure tactics, or an unexpected link or \
+request — but the evidence is incomplete or ambiguous.
+
+- "malicious": clear phishing or fraud — credential harvesting, payment, \
+wire, or gift-card fraud, or impersonation of a person or brand, especially \
+alongside failed authentication or a spoofed sender.
+
+Boundary rule: the moment a message attempts credential theft, payment \
+fraud, or impersonation, it is NOT spam — classify it "suspicious" or \
+"malicious" according to the strength of the evidence. Being unwanted is \
+never on its own enough to raise a message above "spam"; deception is what \
+makes something an attack. Conversely, do not label a message "spam" merely \
+because it is bulk or automated — legitimate mail the recipient signed up \
+for is "benign".
 
 Example of the exact shape (values illustrative only):
 {"risk_score": 82, "verdict": "malicious", "explanation": "..."}"""
@@ -94,8 +138,7 @@ def _apply_floor(risk_score, verdict, explanation, floor, reasons):
         return floor, forced, note
 
     if floor <= risk_score and not (
-        floor >= FLOOR_OVERRIDE_THRESHOLD
-        and VERDICT_ORDER.index(verdict) < VERDICT_ORDER.index("suspicious")
+        floor >= FLOOR_OVERRIDE_THRESHOLD and _below_suspicious(verdict)
     ):
         # Model already met or exceeded the floor in both score and label.
         return risk_score, verdict, explanation
@@ -104,11 +147,15 @@ def _apply_floor(risk_score, verdict, explanation, floor, reasons):
     new_verdict = verdict
     explanation_out = explanation
 
-    if floor >= FLOOR_OVERRIDE_THRESHOLD and verdict == "benign":
+    # A fired floor forces the label to at least "suspicious". This catches
+    # "spam" as well as "benign": header signals that hard cannot be reconciled
+    # with "merely unwanted", so spam is only ever reachable when the floor is
+    # quiet.
+    if floor >= FLOOR_OVERRIDE_THRESHOLD and _below_suspicious(verdict):
         new_verdict = "suspicious"
         explanation_out = (
             "[CONFLICT] Deterministic header checks disagree with the model: "
-            f"the model judged this 'benign', but {('; '.join(reasons))} "
+            f"the model judged this '{verdict}', but {('; '.join(reasons))} "
             f"(risk floor {floor}). Overriding to '{new_verdict}'. "
             f"Original model explanation: {explanation}"
         )

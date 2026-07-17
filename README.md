@@ -2,8 +2,8 @@
 
 An agentic phishing-triage pipeline. It ingests a raw `.eml` file, runs it
 through a small multi-agent LangGraph pipeline, and returns a structured
-verdict: a risk score, a label (`benign` / `suspicious` / `malicious`), and a
-plain-language explanation.
+verdict: a risk score, a label (`benign` / `spam` / `suspicious` /
+`malicious`), and a plain-language explanation.
 
 ## Architecture
 
@@ -19,6 +19,8 @@ raw_email
 parse_email ──► header_agent ──► content_agent ──► verdict_agent ──► (risk_score,
  (pure Python)   (LLM)            (LLM)             (LLM)              verdict,
                                                                       explanation)
+
+verdict ∈ benign | spam | suspicious | malicious
 ```
 
 | Node | Module | LLM? | Reads | Writes |
@@ -47,6 +49,29 @@ parse_email ──► header_agent ──► content_agent ──► verdict_age
   label are then reconciled against a deterministic risk floor (see below), so
   the model can raise risk but never talk it below what the headers prove.
 
+### Verdict categories
+
+| Verdict | Meaning |
+| --- | --- |
+| `benign` | Legitimate mail the recipient wants or expects — real correspondence, transactional notices, a newsletter they knowingly subscribed to. Nothing deceptive. |
+| `spam` | Unwanted bulk, promotional, or junk mail: aggressive or sketchy marketing, cold outreach, manipulative pump-and-dump / stock-hype newsletters. Unwanted and possibly low-quality, but **not** attempting credential theft, payment fraud, or impersonation. A nuisance, not an attack — it still gets an honest `risk_score` for whatever danger is genuinely present, typically low. |
+| `suspicious` | Some phishing or fraud indicators — authentication problems, sender/domain mismatch, pressure tactics, an unexpected link or request — but the evidence is incomplete or ambiguous. |
+| `malicious` | Clear phishing or fraud — credential harvesting, payment/wire/gift-card fraud, or brand/person impersonation, especially alongside failed authentication or a spoofed sender. |
+
+The boundary that matters: **deception, not unwanted-ness, is what makes a
+message an attack.** The moment a message attempts credential theft, payment
+fraud, or impersonation it is not `spam` — it is `suspicious` or `malicious`
+by the strength of the evidence. Being bulk or automated is likewise not enough
+to make legitimate subscribed mail `spam`. (`samples/phish_giftcard.eml` is a
+worked example: it is unsolicited *and* impersonates an executive to commit
+gift-card fraud, so it is `malicious`, not `spam`.)
+
+`spam` ranks below `suspicious` in severity, which matters for the floor: a
+deterministic floor of ≥70 forces the label to at least `suspicious`, so
+**`spam` is unreachable once the floor has fired** — header signals that strong
+cannot be reconciled with "merely unwanted". Spam is only reachable when the
+header signals are quiet.
+
 ### Data / instruction separation in the header agent
 
 The header agent is deliberately fed **only the parsed `parsed_headers` dict —
@@ -70,7 +95,7 @@ trusting the model to *notice* the attack, the pipeline layers three
 | Defense | Where | What it does |
 | --- | --- | --- |
 | Deterministic risk floor | `deterministic_risk_floor` in [`headers.py`](src/agents/headers.py) | Pure Python (no LLM) computes a minimum risk score from hard, body-independent header signals: failed SPF/DKIM/DMARC (higher under an enforcing `p=reject`/`quarantine` policy) and — only when DMARC has *not* passed — a From vs. Return-Path/Reply-To registered-domain mismatch (see below). |
-| Floor enforcement + `[CONFLICT]` flag | [`verdict.py`](src/agents/verdict.py) | Final score is `max(model_score, floor)` — the model can never lower it. When a high floor contradicts a `benign` call, the label is overridden to at least `suspicious` and the explanation is tagged `[CONFLICT]` so an analyst sees that deterministic signals disagreed with the model. |
+| Floor enforcement + `[CONFLICT]` flag | [`verdict.py`](src/agents/verdict.py) | Final score is `max(model_score, floor)` — the model can never lower it. When a high floor contradicts a below-`suspicious` call (`benign` **or** `spam`), the label is overridden to at least `suspicious` and the explanation is tagged `[CONFLICT]` so an analyst sees that deterministic signals disagreed with the model. |
 | Nonce body framing | `_frame_body` in [`content.py`](src/agents/content.py) | The body is wrapped in a delimiter carrying a fresh random nonce each run. The email can't know the nonce, so it can't forge the closing marker to "break out" of the data region. |
 
 The first two mean a successful body injection cannot suppress a spoofed,
