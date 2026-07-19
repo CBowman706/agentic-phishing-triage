@@ -8,6 +8,7 @@ end to end.
 
 import csv
 import os
+import statistics
 
 import pytest
 
@@ -15,11 +16,15 @@ import src.agents.content as content_mod
 import src.agents.headers as headers_mod
 import src.agents.verdict as verdict_mod
 from src.batch import (
+    REPEAT_CSV_FIELDS,
+    aggregate_runs,
     find_eml_files,
     process_email,
     run_batch,
+    run_batch_repeated,
     summarize,
     summarize_explanation,
+    summarize_repeat,
 )
 
 # --- fixtures ----------------------------------------------------------------
@@ -179,6 +184,118 @@ def test_run_batch_writes_csv_and_continues_past_error(tmp_path, patched_llm):
     assert agg["counts"]["suspicious"] + agg["counts"]["malicious"] == 1
     assert agg["conflicts"] == 1
     assert agg["errors"] == ["boom.eml"]
+
+
+# --- repeat / stability mode -------------------------------------------------
+
+def test_aggregate_runs_stable_label():
+    rows = [
+        {"risk_score": 70, "verdict": "malicious", "cost_usd": 0.01},
+        {"risk_score": 80, "verdict": "malicious", "cost_usd": 0.02},
+        {"risk_score": 75, "verdict": "malicious", "cost_usd": 0.01},
+    ]
+    agg = aggregate_runs("x.eml", rows)
+    assert agg["runs"] == 3
+    assert agg["score_min"] == 70
+    assert agg["score_max"] == 80
+    assert agg["score_mean"] == 75.0
+    assert agg["score_stdev"] == round(statistics.stdev([70, 80, 75]), 2)
+    assert agg["label_stable"] is True
+    assert agg["labels"] == "malicious"
+    assert agg["_cost_usd"] == 0.04
+
+
+def test_aggregate_runs_unstable_and_excludes_error_from_stats():
+    rows = [
+        {"risk_score": 60, "verdict": "spam", "cost_usd": 0.01},
+        {"risk_score": "", "verdict": "error", "cost_usd": ""},   # error run
+        {"risk_score": 65, "verdict": "spam", "cost_usd": 0.01},
+    ]
+    agg = aggregate_runs("y.eml", rows)
+    # Error run's blank score is excluded from stats...
+    assert agg["score_min"] == 60
+    assert agg["score_max"] == 65
+    # ...but still makes the label set unstable.
+    assert agg["label_stable"] is False
+    assert agg["labels"] == "error|spam"
+
+
+def test_aggregate_runs_all_error_is_not_stable():
+    # A total outage must NOT read as a stable, all-clear run.
+    rows = [{"risk_score": "", "verdict": "error", "cost_usd": ""} for _ in range(3)]
+    agg = aggregate_runs("dead.eml", rows)
+    assert agg["label_stable"] is False
+    assert agg["labels"] == "error"
+    assert agg["_error_runs"] == 3
+    # And the corpus summary counts it as unstable + surfaces the error runs.
+    summary = summarize_repeat([agg])
+    assert summary["unstable_count"] == 1
+    assert summary["error_runs"] == 3
+
+
+def test_aggregate_runs_single_numeric_score_has_zero_stdev():
+    rows = [{"risk_score": 42, "verdict": "benign", "cost_usd": 0.0}]
+    agg = aggregate_runs("z.eml", rows)
+    assert agg["score_stdev"] == 0.0
+    assert agg["label_stable"] is True
+
+
+def test_run_batch_repeated_flags_unstable_label(monkeypatch, tmp_path):
+    monkeypatch.setattr(headers_mod, "complete_with_usage", lambda *a, **k: ("hdr", {}))
+    monkeypatch.setattr(content_mod, "complete_with_usage", lambda *a, **k: ("body", {}))
+    # Verdict cycles across the three runs -> label flips spam/benign/spam.
+    responses = [
+        ('{"risk_score": 55, "verdict": "spam", "explanation": "junk"}', {}),
+        ('{"risk_score": 30, "verdict": "benign", "explanation": "fine"}', {}),
+        ('{"risk_score": 52, "verdict": "spam", "explanation": "junk"}', {}),
+    ]
+    calls = {"i": 0}
+
+    def cycling(*a, **k):
+        r = responses[calls["i"] % len(responses)]
+        calls["i"] += 1
+        return r
+
+    monkeypatch.setattr(verdict_mod, "complete_with_usage", cycling)
+
+    folder = _write_folder(tmp_path, {"wobbly.eml": CLEAN_EML})
+    results_dir = str(tmp_path / "results")
+    agg_rows, csv_path, elapsed = run_batch_repeated(
+        folder, results_dir=results_dir, repeat=3, progress=False
+    )
+
+    assert len(agg_rows) == 1
+    row = agg_rows[0]
+    assert row["runs"] == 3
+    assert row["score_min"] == 30 and row["score_max"] == 55
+    assert row["label_stable"] is False
+    assert row["labels"] == "benign|spam"
+    assert elapsed >= 0
+
+    # CSV uses the repeat schema; the internal _cost_usd key is dropped.
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == REPEAT_CSV_FIELDS
+        assert len(list(reader)) == 1
+
+    agg = summarize_repeat(agg_rows)
+    assert agg["unstable_count"] == 1
+    assert agg["unstable_files"] == ["wobbly.eml"]
+    assert agg["total_runs"] == 3
+
+
+def test_run_batch_repeated_stable_when_model_constant(tmp_path, patched_llm):
+    folder = _write_folder(tmp_path, {"steady.eml": CLEAN_EML})
+    results_dir = str(tmp_path / "results")
+    agg_rows, _csv, _elapsed = run_batch_repeated(
+        folder, results_dir=results_dir, repeat=4, progress=False
+    )
+    row = agg_rows[0]
+    assert row["runs"] == 4
+    assert row["label_stable"] is True
+    assert row["labels"] == "benign"
+    assert row["score_stdev"] == 0.0
+    assert summarize_repeat(agg_rows)["unstable_count"] == 0
 
 
 # --- live integration --------------------------------------------------------

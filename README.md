@@ -164,6 +164,20 @@ cp .env.example .env
 # then edit .env and set OPENROUTER_API_KEY=...
 ```
 
+Optional environment variables (see [`.env.example`](.env.example)):
+
+| Var | Default | Purpose |
+| --- | --- | --- |
+| `COST_PER_1K_INPUT` / `COST_PER_1K_OUTPUT` | `0` | Per-1K-token prices for the cost telemetry. |
+| `LLM_SEED` | `0` (on) | Fixed sampling seed sent with every request. Set to `off` (or `none`/empty) to omit it. |
+| `OPENROUTER_PROVIDER` | empty (off) | Pin routing to a single OpenRouter provider (e.g. `Anthropic`) instead of load-balancing across backends. |
+
+`LLM_SEED` and `OPENROUTER_PROVIDER` are **variance-reduction** knobs, not a
+determinism switch: a fixed seed and a pinned provider remove two real sources
+of run-to-run drift (sampling entropy and cross-backend routing), but hosted
+LLM inference is still not bit-for-bit reproducible even with both set (see
+[Reproducibility](#reproducibility)).
+
 ### Sample emails
 
 [`samples/`](samples/) contains five labelled fixtures:
@@ -189,11 +203,31 @@ Example verdicts from a recent run:
 ### Reproducibility
 
 All three agent LLM calls run at **temperature 0** (greedy sampling; see
-`DEFAULT_TEMPERATURE` in [`src/llm.py`](src/llm.py)) so scoring is as
-reproducible as possible across runs — important when comparing verdicts or
-evaluating changes. Note that hosted LLM APIs are not guaranteed bit-for-bit
-deterministic even at temperature 0, so small run-to-run score variation can
-still occur; treat scores near a category boundary as approximate.
+`DEFAULT_TEMPERATURE` in [`src/llm.py`](src/llm.py)), and by default send a
+fixed `LLM_SEED`; pinning `OPENROUTER_PROVIDER` removes a further source of
+drift. These reduce run-to-run variance but do **not** make hosted LLM
+inference deterministic — floating-point non-associativity in batched GPU
+kernels, expert routing, and backend load-balancing all remain.
+
+**Label stability, not score stability, is the metric that matters.** The raw
+`risk_score` drifts run-to-run (we have seen the same email move ~20+ points
+with no code change), but the four-way *verdict label* is far more stable —
+across two 21-email runs, scores moved substantially yet only **1 of 21**
+labels changed. Evaluate and gate on the label; treat the score as an
+approximate signal, especially near a category boundary. (The deterministic
+risk floor reinforces this: any email whose header signals fire the floor is
+label-pinned to at least `suspicious` regardless of model noise.)
+
+Measure this directly with `--repeat`:
+
+```bash
+./venv/bin/python run_batch.py <folder> --repeat 5
+```
+
+Each email is triaged N times; the run reports per-email score
+min/max/mean/stdev and whether the verdict **label** held across all N runs,
+plus a corpus-level count of how many labels were unstable. Results are written
+to a `batch_repeat_<timestamp>.csv` alongside the normal batch output.
 
 ## Tests
 

@@ -24,11 +24,56 @@ DEFAULT_MODEL = "anthropic/claude-sonnet-4.6"
 DEFAULT_TEMPERATURE = 0.0
 
 
+def _seed():
+    """Fixed sampling seed for the request; on by default.
+
+    Env LLM_SEED: unset -> 0 (a seed is sent by default); a valid integer ->
+    that seed; "", "off", "none", or unparseable -> None (omit the seed).
+
+    A fixed seed REDUCES run-to-run variance on providers that honour it; it is
+    not a determinism guarantee — hosted APIs may still vary.
+    """
+    raw = os.environ.get("LLM_SEED", "0").strip()
+    if raw.lower() in ("", "off", "none"):
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _provider():
+    """Optional single-provider pin (OPENROUTER_PROVIDER); off by default.
+
+    Returns the trimmed provider name, or None to use OpenRouter's default
+    routing. Pinning one provider removes cross-backend load-balancing as a
+    source of variance, but still does not guarantee determinism.
+    """
+    return os.environ.get("OPENROUTER_PROVIDER", "").strip() or None
+
+
 def _post_chat(system_prompt, user_content, model, temperature, timeout):
     """POST a chat completion to OpenRouter and return the parsed JSON dict."""
     api_key = os.environ.get("OPENROUTER_API_KEY")
     if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
+
+    payload = {
+        "model": model,
+        "temperature": temperature,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
+    }
+
+    # Variance-reduction knobs (neither guarantees determinism on hosted APIs).
+    seed = _seed()
+    if seed is not None:
+        payload["seed"] = seed
+    provider = _provider()
+    if provider:
+        payload["provider"] = {"order": [provider], "allow_fallbacks": False}
 
     response = requests.post(
         OPENROUTER_URL,
@@ -36,14 +81,7 @@ def _post_chat(system_prompt, user_content, model, temperature, timeout):
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
-        json={
-            "model": model,
-            "temperature": temperature,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-        },
+        json=payload,
         timeout=timeout,
     )
     response.raise_for_status()
